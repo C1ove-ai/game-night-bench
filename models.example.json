@@ -1,0 +1,12 @@
+{
+  "base_url": "https://your-endpoint.example/v1",
+  "api_key_env": "GNB_API_KEY",
+  "models": [
+    {"id": "provider/model-a", "name": "Model A", "icon": "openai"},
+    {"id": "provider/model-b", "name": "Model B", "icon": "claude"},
+    {"id": "provider/model-c", "name": "Model C", "icon": "gemini"},
+    {"id": "provider/model-d", "name": "Model D", "icon": "deepseek"},
+    {"id": "provider/model-e", "name": "Model E", "icon": "qwen"},
+    {"id": "provider/model-f", "name": "Model F", "icon": "mistral", "api_key_env": "MODEL_F_API_KEY"}
+  ]
+}

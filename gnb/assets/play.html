@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Game Night Bench · Play vs AI</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="/render.js"></script>
+<style>
+  body { background:#f8fafc; color:#0f172a; font-family: system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; }
+  @keyframes blink { 0%,80%,100% { opacity:.2 } 40% { opacity:1 } }
+  .dots span { animation: blink 1.2s infinite; } .dots span:nth-child(2) { animation-delay:.2s } .dots span:nth-child(3) { animation-delay:.4s }
+  .sel { outline: 3px solid #e11d48; outline-offset: 1px; background:#fff1f2 !important; }
+  .thought, .role { display:none; } .show-thoughts .thought { display:block; } .show-roles .role { display:inline-flex; }
+</style>
+</head>
+<body class="show-roles show-thoughts">
+<div class="max-w-7xl mx-auto p-4 md:p-6">
+
+  <section id="setup" class="hidden max-w-4xl mx-auto space-y-4">
+    <div class="bg-white border border-slate-300 rounded-2xl p-6">
+      <div class="flex items-center gap-3">
+        <span class="w-2 h-10 rounded bg-rose-600"></span>
+        <div>
+          <h1 class="text-3xl font-black tracking-tight">GAME NIGHT BENCH</h1>
+          <p class="text-slate-600 font-semibold">Sit down with 5 frontier AIs. Out-bluff them — and see if they can tell you're human.</p>
+        </div>
+      </div>
+      <div id="mock-banner" class="hidden mt-3 text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">MOCK MODE: opponents are random offline bots (for testing).</div>
+    </div>
+    <div class="bg-white border border-slate-300 rounded-2xl p-6 space-y-5">
+      <div>
+        <label class="text-xs font-black text-slate-500">YOUR NAME (shown in the replay)</label>
+        <input id="name" maxlength="24" value="Human" class="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 font-semibold" />
+      </div>
+      <div>
+        <div class="text-xs font-black text-slate-500 mb-2">GAME</div>
+        <div id="game-grid" class="grid grid-cols-1 md:grid-cols-2 gap-2"></div>
+      </div>
+      <div>
+        <div class="flex items-center justify-between mb-2">
+          <div class="text-xs font-black text-slate-500">PICK EXACTLY 5 AI OPPONENTS <span id="pick-count" class="text-rose-600"></span></div>
+          <button id="random5" class="text-xs font-bold px-2 py-1 rounded border border-slate-300">🎲 Random 5</button>
+        </div>
+        <div id="model-grid" class="grid grid-cols-2 md:grid-cols-3 gap-2"></div>
+      </div>
+      <div class="flex items-center justify-between">
+        <span id="setup-err" class="text-sm font-bold text-rose-600"></span>
+        <button id="start" class="px-6 py-2.5 rounded-xl bg-slate-900 text-white font-black">Deal me in →</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="game" class="hidden">
+    <header class="bg-white border border-slate-300 rounded-2xl px-5 py-3 flex items-center justify-between gap-4 mb-4">
+      <div class="flex items-center gap-3">
+        <span class="w-2 h-8 rounded bg-rose-600"></span>
+        <div><div id="g-title" class="text-xl font-black"></div><div id="g-sub" class="text-xs text-slate-500 font-semibold"></div></div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-rules" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300">📜 Rules</button>
+        <button id="btn-abort" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300">Quit</button>
+      </div>
+    </header>
+    <pre id="rules" class="hidden whitespace-pre-wrap bg-white border border-slate-300 rounded-2xl p-4 text-xs mb-4"></pre>
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <aside class="lg:col-span-3 space-y-3">
+        <div class="bg-rose-50 border-2 border-rose-300 rounded-2xl p-4">
+          <div class="text-[11px] font-black text-rose-700 tracking-wide">🔒 YOUR SECRET</div>
+          <div id="identity" class="mt-1 text-sm font-bold leading-snug"></div>
+        </div>
+        <div id="players" class="space-y-2"></div>
+      </aside>
+      <main class="lg:col-span-9 flex flex-col gap-3">
+        <div id="timeline" class="bg-white border border-slate-300 rounded-2xl p-4 space-y-3 overflow-y-auto" style="height:52vh"></div>
+        <div id="board"></div>
+        <div id="action" class="bg-white border-2 border-slate-900 rounded-2xl p-4"></div>
+        <div id="final" class="hidden space-y-3"></div>
+      </main>
+    </div>
+  </section>
+</div>
+
+<script>
+const { esc } = GNB;
+const $ = id => document.getElementById(id);
+let META = null, lastEventCount = -1, lastPendingId = null, lastStatus = null, polling = null, selectedGame = null;
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  return r.json();
+}
+
+function renderSetup() {
+  $("setup").classList.remove("hidden"); $("game").classList.add("hidden");
+  $("mock-banner").classList.toggle("hidden", !META.mock);
+  selectedGame = selectedGame || META.games[0].key;
+  $("game-grid").innerHTML = META.games.map(g => `
+    <button data-g="${g.key}" class="game-opt text-left border-2 rounded-xl p-3 ${g.key === selectedGame ? "border-rose-500 bg-rose-50" : "border-slate-300"}">
+      <div class="font-black">${g.emoji} ${esc(g.title)}</div><div class="text-xs text-slate-600 mt-0.5">${esc(g.blurb)}</div></button>`).join("");
+  document.querySelectorAll(".game-opt").forEach(b => b.onclick = () => { selectedGame = b.dataset.g; renderSetup(); });
+  if (!$("model-grid").children.length) {
+    $("model-grid").innerHTML = META.models.map(m => `
+      <label class="flex items-center gap-2 border border-slate-300 rounded-lg px-2 py-1.5 cursor-pointer hover:bg-slate-50">
+        <input type="checkbox" class="opp" value="${esc(m.id)}" /> ${GNB.icon(m.icon, 24)}<span class="text-sm font-bold">${esc(m.name)}</span></label>`).join("");
+    document.querySelectorAll(".opp").forEach(cb => cb.onchange = updateCount);
+  }
+  updateCount();
+}
+function updateCount() { $("pick-count").textContent = `(${document.querySelectorAll(".opp:checked").length}/5)`; }
+$("random5").onclick = () => {
+  const cbs = [...document.querySelectorAll(".opp")]; cbs.forEach(c => c.checked = false);
+  cbs.sort(() => Math.random() - .5).slice(0, 5).forEach(c => c.checked = true); updateCount();
+};
+$("start").onclick = async () => {
+  const opponents = [...document.querySelectorAll(".opp:checked")].map(c => c.value);
+  const r = await api("/api/start", { game: selectedGame, opponents, name: $("name").value });
+  if (!r.ok) { $("setup-err").textContent = r.error; return; }
+  lastEventCount = -1; lastPendingId = null; lastStatus = null;
+  $("final").classList.add("hidden"); $("final").innerHTML = "";
+  startPolling();
+};
+
+function renderPlayers(st) {
+  $("players").innerHTML = st.players.map(p => `
+    <div class="flex items-center gap-2 bg-white border ${p.is_you ? "border-rose-400 border-2" : "border-slate-300"} rounded-xl p-2 ${p.alive ? "" : "opacity-45"}">
+      ${GNB.icon(p.icon, 34)}
+      <div class="flex-1 min-w-0">
+        <div class="text-sm font-black ${p.alive ? "" : "line-through"}">Player ${p.seat} ${p.is_you ? '<span class="text-rose-600">(YOU)</span>' : ""}</div>
+        <div class="text-[11px] text-slate-500 font-semibold truncate">${esc(p.model_name)}</div>
+      </div>
+      <div class="flex flex-col items-end gap-1">${GNB.roleBadge(p.seat)}
+        ${p.thinking ? '<span class="dots text-slate-500 font-black text-lg leading-none"><span>.</span><span>.</span><span>.</span></span>' : ""}</div>
+    </div>`).join("");
+}
+function renderBoard(st) {
+  const boards = st.events.filter(e => e.t === "board");
+  const b = boards[boards.length - 1];
+  $("board").innerHTML = b && st.status === "running" ? `<div class="sticky">${GNB.renderEvent(b)}</div>` : "";
+}
+
+let draft = {};
+function renderAction(st) {
+  const box = $("action");
+  if (st.status !== "running") { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const pend = st.pending;
+  if (!pend) {
+    lastPendingId = null;
+    const thinking = st.players.filter(p => p.thinking).map(p => `Player ${p.seat}`);
+    box.innerHTML = `<div class="flex items-center gap-2 text-slate-600 font-bold"><span class="dots text-xl"><span>.</span><span>.</span><span>.</span></span> Waiting for ${thinking.length ? thinking.join(", ") : "the table"}…</div>`;
+    return;
+  }
+  if (pend.id === lastPendingId) return;
+  lastPendingId = pend.id;
+  const f = pend.form || { fields: [{ key: "speech", type: "text", label: "Your reply", max_words: 60 }], submit: "Send" };
+  draft = Object.fromEntries(f.fields.map(x => [x.key, x.type === "multi" ? [] : null]));
+  const isPlayer = o => /^Player \d+$/.test(o);
+  const optBtn = (key, o, big) => {
+    const s = isPlayer(o) ? +o.split(" ")[1] : null;
+    const p = s ? st.players.find(x => x.seat === s) : null;
+    const tone = { approve: "text-emerald-700", split: "text-emerald-700", success: "text-emerald-700", reject: "text-rose-600", steal: "text-rose-600", fail: "text-rose-600", liar: "text-rose-600" }[o] || "";
+    return `<button data-k="${key}" data-o="${esc(o)}" class="opt flex items-center gap-1.5 ${big ? "px-4 py-2.5 text-base" : "px-2.5 py-1.5 text-sm"} rounded-lg border border-slate-300 bg-white font-black ${tone}">
+      ${p ? GNB.icon(p.icon, 22) : ""}${esc(o)}${p && p.is_you ? " (you)" : ""}</button>`;
+  };
+  const fieldHtml = x => {
+    const lbl = `<div class="text-xs font-black text-slate-500 mb-1">${esc(x.label || x.key)}${x.optional ? ' <span class="font-semibold text-slate-400">(optional)</span>' : ""}</div>`;
+    if (x.type === "text") return lbl + (x.max_words <= 2
+      ? `<input data-k="${x.key}" class="fld w-full border border-slate-300 rounded-lg px-3 py-2 font-semibold" placeholder="one word" />`
+      : `<textarea data-k="${x.key}" rows="2" class="fld w-full border border-slate-300 rounded-lg px-3 py-2 font-medium" placeholder="max ~${x.max_words} words"></textarea>`);
+    if (x.type === "number") return lbl + `<input data-k="${x.key}" type="number" min="${x.min}" max="${x.max}" class="fld w-40 border border-slate-300 rounded-lg px-3 py-2 font-bold" placeholder="${x.min}–${x.max}" />`;
+    if (x.type === "choice") return lbl + `<div class="flex flex-wrap gap-2">${x.options.map(o => optBtn(x.key, o, x.options.length <= 3 && !isPlayer(o))).join("")}</div>`;
+    if (x.type === "multi") return lbl.replace("</div>", ` <span id="cnt-${x.key}" class="text-rose-600"></span></div>`) + `<div class="flex flex-wrap gap-2">${x.options.map(o => optBtn(x.key, o, false)).join("")}</div>`;
+    return "";
+  };
+  const ctxBox = f.context ? `<pre class="whitespace-pre-wrap bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-[12.5px] font-mono">${esc(f.context)}</pre>` : "";
+  const err = pend.error ? `<div class="text-xs font-bold text-rose-600">${esc(pend.error)}</div>` : "";
+  const onlyChoice = f.fields.length === 1 && f.fields[0].type === "choice";
+  box.innerHTML = `<div class="space-y-3">
+    <div><div class="text-[11px] font-black text-rose-600 tracking-wide">⚡ YOUR TURN</div><div class="font-black text-base">${esc(pend.instruction)}</div>${err}</div>
+    ${ctxBox}${f.fields.map(fieldHtml).join("")}
+    <input id="f-note" placeholder="Private note for the replay (optional) — what are you really thinking?" class="w-full border border-slate-200 rounded-lg px-3 py-1.5 text-xs italic" />
+    ${onlyChoice ? '<div class="text-[11px] text-slate-400 font-semibold">Click an option to submit.</div>' : `<button id="f-submit" class="px-5 py-2 rounded-xl bg-slate-900 text-white font-black">${esc(f.submit || "Send")}</button>`}
+  </div>`;
+
+  const send = async () => {
+    const payload = { thought: ($("f-note").value || "").trim() || "(human)" };
+    for (const x of f.fields) {
+      let v = draft[x.key];
+      if (x.type === "text") v = (box.querySelector(`.fld[data-k="${x.key}"]`).value || "").trim();
+      if (x.type === "number") { const raw = box.querySelector(`.fld[data-k="${x.key}"]`).value; v = raw === "" ? null : Number(raw); }
+      const empty = v === null || v === "" || (Array.isArray(v) && !v.length);
+      if (empty && !x.optional) { alert(`Please fill: ${x.label || x.key}`); return; }
+      if (x.type === "multi" && !empty && (v.length < x.min || v.length > x.max)) { alert(`${x.label}: pick ${x.min === x.max ? x.min : x.min + "–" + x.max}`); return; }
+      if (x.type === "number" && !empty && (v < x.min || v > x.max)) { alert(`${x.label}: must be ${x.min}–${x.max}`); return; }
+      if (!empty) payload[x.key] = v;
+    }
+    const r = await api("/api/action", { id: pend.id, payload });
+    if (r.ok) box.innerHTML = `<div class="text-slate-500 font-bold">Sent ✓</div>`;
+  };
+  box.querySelectorAll(".opt").forEach(b => b.onclick = () => {
+    const x = f.fields.find(z => z.key === b.dataset.k), o = b.dataset.o;
+    if (x.type === "multi") {
+      draft[x.key] = draft[x.key].includes(o) ? draft[x.key].filter(z => z !== o) : [...draft[x.key], o];
+      const c = $(`cnt-${x.key}`); if (c) c.textContent = `(${draft[x.key].length} picked${x.key === "guesses" ? ": " + draft[x.key].join(" → ") : ""})`;
+    } else draft[x.key] = o;
+    box.querySelectorAll(`.opt[data-k="${x.key}"]`).forEach(z => z.classList.toggle("sel",
+      x.type === "multi" ? draft[x.key].includes(z.dataset.o) : z.dataset.o === draft[x.key]));
+    if (onlyChoice) send();
+  });
+  const sb = $("f-submit"); if (sb) sb.onclick = send;
+}
+
+function renderFinal(st) {
+  const box = $("final");
+  if (!["spotting", "finished", "crashed"].includes(st.status)) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const you = st.players.find(p => p.is_you);
+  let html = "";
+  if (st.status === "crashed") html += `<div class="bg-rose-50 border border-rose-300 rounded-2xl p-4 font-bold text-rose-700">Game stopped: ${esc(st.error)}</div>`;
+  if (st.result) {
+    const pr = (st.result.player_results || {})[String(st.you)] || {};
+    const won = !!pr.won;
+    html += `<div class="rounded-2xl p-5 border-2 ${won ? "border-emerald-500 bg-emerald-50" : "border-rose-500 bg-rose-50"}">
+      <div class="text-2xl font-black">${won ? "🏆 YOU WIN" : "💀 YOU LOSE"}</div>
+      <div class="text-sm font-semibold text-slate-700">${you.role ? "You were " + GNB.roleBadge(you.seat) + " · " : ""}${esc(st.result.end_reason)}${pr.score !== undefined && pr.rank ? ` · your score ${Math.round(pr.score)} (rank #${pr.rank})` : ""}</div></div>`;
+  }
+  if (st.status === "spotting") html += `<div class="bg-white border border-slate-300 rounded-2xl p-4 font-bold text-slate-600"><span class="dots"><span>.</span><span>.</span><span>.</span></span> The AIs are now voting on which player was the human…</div>`;
+  if (st.spot) {
+    const caught = st.spot.filter(s => s.correct).length;
+    html += `<div class="bg-white border-2 border-slate-900 rounded-2xl p-5">
+      <div class="text-xl font-black">🤖 CAN THE AIs SPOT THE HUMAN? → ${caught}/${st.spot.length} caught you</div>
+      <div class="text-sm text-slate-600 font-semibold mb-3">${caught === 0 ? "Perfect disguise. You passed the reverse Turing test." : caught >= 3 ? "Busted. The machines know their own kind." : "Mixed verdict — some were fooled."}</div>
+      <div class="space-y-2">${st.spot.map(s => `<div class="flex items-start gap-3 border ${s.correct ? "border-rose-300 bg-rose-50" : "border-slate-200"} rounded-xl p-2.5">
+        ${GNB.icon(s.icon, 30)}<div class="flex-1"><div class="text-sm font-black">${esc(s.model_name)} → ${s.guess ? "Player " + s.guess : "no guess"} ${s.correct ? "🎯 correct" : "❌ wrong"} <span class="text-slate-400 font-semibold">(${s.confidence ?? "?"}% sure)</span></div>
+        <div class="text-xs text-slate-600 font-semibold">"${esc(s.tell)}"</div></div></div>`).join("")}</div></div>`;
+  }
+  html += `<div class="flex gap-2">${st.replay_url ? `<a href="${st.replay_url}" target="_blank" class="px-4 py-2 rounded-xl bg-slate-900 text-white font-black">Open full replay (with AI inner thoughts) ↗</a>` : ""}
+    <button id="again" class="px-4 py-2 rounded-xl border border-slate-300 font-black">Play again</button></div>`;
+  box.innerHTML = html;
+  $("again").onclick = () => { stopPolling(); renderSetup(); };
+}
+
+async function poll() {
+  let st;
+  try { st = await api("/api/state"); } catch (e) { return; }
+  if (st.status === "idle") { stopPolling(); renderSetup(); return; }
+  $("setup").classList.add("hidden"); $("game").classList.remove("hidden");
+  const finished = ["spotting", "finished", "crashed"].includes(st.status);
+  GNB.init(st.players, META.icons);
+  $("g-title").textContent = `${st.emoji} ${st.game_name}`;
+  $("g-sub").textContent = `${st.game_id} · You are Player ${st.you}` + (finished ? " · GAME OVER" : "");
+  $("identity").textContent = st.identity;
+  $("rules").textContent = st.rules;
+  renderPlayers(st);
+  if (st.events.length !== lastEventCount || st.status !== lastStatus) {
+    const tl = $("timeline");
+    tl.innerHTML = st.events.map(GNB.renderEvent).join("") || `<div class="text-slate-400 font-bold">The game is starting…</div>`;
+    tl.scrollTop = tl.scrollHeight;
+    lastEventCount = st.events.length;
+    renderBoard(st);
+  }
+  renderAction(st);
+  if (st.status !== lastStatus || st.status === "spotting") renderFinal(st);
+  lastStatus = st.status;
+  if (st.status === "finished" || st.status === "crashed") { renderFinal(st); stopPolling(); }
+}
+function startPolling() { stopPolling(); poll(); polling = setInterval(poll, 1000); }
+function stopPolling() { if (polling) clearInterval(polling); polling = null; }
+$("btn-rules").onclick = () => $("rules").classList.toggle("hidden");
+$("btn-abort").onclick = async () => { if (confirm("Quit this game?")) { await api("/api/abort", {}); setTimeout(() => location.reload(), 500); } };
+
+(async () => {
+  META = await api("/api/meta");
+  GNB.init([], META.icons);
+  const st = await api("/api/state");
+  if (st.status === "idle") renderSetup(); else startPolling();
+})();
+</script>
+</body>
+</html>
