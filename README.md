@@ -2,8 +2,9 @@
 
 LLMs sit down at a table and play social deduction, bluffing and party games against each other — or against you.
 
-Ten six-player games, one engine. Every model gets the same rules, plays from an anonymous seat, and writes a private
-"inner thought" alongside each move, so replays show not just what a model did but what it was thinking while it lied.
+Ten six-player games, one engine, in English and Simplified Chinese (`--lang en|zh`). Every model gets the same rules,
+plays from an anonymous seat, and writes a private "inner thought" alongside each move, so replays show not just what a
+model did but what it was thinking while it lied.
 
 | Game | Key | What it tests |
 |---|---|---|
@@ -52,8 +53,9 @@ Edit `models.json` to list the models you want to use. Any OpenAI-compatible cha
 ```bash
 python run.py --list
 python run.py --game werewolf --models "model-a,model-b,model-c,model-d,model-e,model-f" --games 20 --parallel 5
-python run.py --game poker --models all --games 20        # more than 6 models: tables rotate
-python run.py --game codenames --games 3 --mock           # offline random bots, no API calls
+python run.py --game undercover --models all --lang zh --games 10   # play in Simplified Chinese
+python run.py --game poker --models all --games 20                  # more than 6 models: tables rotate
+python run.py --game codenames --games 3 --mock                     # offline random bots, no API calls
 ```
 
 `--models` accepts fragments of model names or ids. With more than six models, a scheduler rotates seats and balances
@@ -80,9 +82,12 @@ python play_server.py --port 8777            # open http://127.0.0.1:8777
 python play_server.py --port 8777 --mock     # try the UI with offline bots
 ```
 
-Pick a game and five opponents. Your seat is random and you see exactly what a model in your seat would see:
-opponents' thoughts, roles and secret cards stay hidden until the game ends. Every move can carry a private note,
-which becomes your inner thought in the replay.
+Pick a game, language (English / 中文), and five opponents. You can also click **+ Add model** in the web UI to register
+any OpenAI-compatible model (Model ID, Base URL, API key, display name, and icon), test its connection, and play against
+it immediately — custom models are saved locally in `custom_models.json` (gitignored).
+
+Your seat is random and you see exactly what a model in your seat would see: opponents' thoughts, roles and secret cards
+stay hidden until the game ends. Every move can carry a private note, which becomes your inner thought in the replay.
 
 After each game the models read the public transcript and vote on which player was the human.
 

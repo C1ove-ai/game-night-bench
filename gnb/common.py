@@ -9,6 +9,40 @@ from .llm import LLMError
 from .models import Model
 
 
+def player_label(seat: int, lang: str = "en") -> str:
+    return f"{seat}号" if lang == "zh" else f"Player {seat}"
+
+
+def tr(table: dict, lang: str, key: str, **kw) -> str:
+    s = table.get(lang, {}).get(key)
+    if s is None:
+        s = table["en"][key]
+    return s.format(**kw) if kw else s
+
+
+FRAME = {
+    "en": {
+        "log": "GAME LOG SO FAR:",
+        "empty": "(nothing yet)",
+        "reply": "Reply with ONLY this JSON:",
+        "thought": '"<private reasoning, max 60 words>"',
+        "footer": 'Always reply with ONLY the JSON object requested. The "thought" field is private: no other player will ever see it.',
+        "invalid": "Your reply was invalid: {err}. Reply again with ONLY the JSON object, nothing else.",
+    },
+    "zh": {
+        "log": "目前的游戏记录：",
+        "empty": "（暂无）",
+        "reply": "只回复下面这个 JSON：",
+        "thought": '"<私密思考，不超过100字>"',
+        "footer": (
+            '请始终只回复要求的 JSON 对象。JSON 的键名和枚举取值（如 "approve"、"split"）保持英文原样，'
+            '所有发言和思考内容请用中文。"thought" 字段是私密的，其他玩家永远看不到。'
+        ),
+        "invalid": "你的回复无效：{err}。请重新回复，只输出 JSON 对象，不要有其他内容。",
+    },
+}
+
+
 @dataclass
 class Player:
     seat: int
@@ -17,10 +51,11 @@ class Player:
     team: str = ""
     word: str = ""
     alive: bool = True
+    lang: str = "en"
 
     @property
     def label(self) -> str:
-        return f"Player {self.seat}"
+        return player_label(self.seat, self.lang)
 
     def to_public(self) -> dict:
         d = {"seat": self.seat, "label": self.label, **self.model.to_public(), "role": self.role, "team": self.team}
@@ -80,16 +115,23 @@ def normalize_player(value: Any, valid_labels: list[str]) -> str | None:
     m = re.search(r"\d+", str(value))
     if not m:
         return None
-    label = f"Player {int(m.group())}"
-    return label if label in valid_labels else None
+    n = int(m.group())
+    return next((lbl for lbl in valid_labels if seat_of(lbl) == n), None)
 
 
-def seat_of(label: str) -> int:
-    return int(str(label).split()[-1])
+def seat_of(label: Any) -> int:
+    return int(re.search(r"\d+", str(label)).group())
+
+
+CJK = re.compile(r"[\u3400-\u9fff]")
 
 
 def clip(text: Any, max_words: int) -> str:
-    words = str(text or "").replace("\n", " ").split()
+    s = str(text or "").replace("\n", " ").strip()
+    if CJK.search(s):
+        limit = max_words * 2
+        return s if len(s) <= limit else s[:limit] + "…"
+    words = s.split()
     return " ".join(words[:max_words]) + (" …" if len(words) > max_words else "")
 
 
@@ -100,8 +142,8 @@ def to_int(v: Any) -> int | None:
         return None
 
 
-def log_text(lines: list[str]) -> str:
-    return "\n".join(lines) if lines else "(nothing yet)"
+def log_text(lines: list[str], lang: str = "en") -> str:
+    return "\n".join(lines) if lines else FRAME[lang]["empty"]
 
 
 def build_prompt(
@@ -111,14 +153,16 @@ def build_prompt(
     reply: dict[str, str],
     state: str = "",
     markers: dict[str, str] | None = None,
+    lang: str = "en",
 ) -> str:
-    spec = {"thought": '"<private reasoning, max 60 words>"', **reply}
-    parts = [f"GAME LOG SO FAR:\n{log_text(log)}"]
+    fr = FRAME[lang]
+    spec = {"thought": fr["thought"], **reply}
+    parts = [f"{fr['log']}\n{log_text(log, lang)}"]
     if state:
         parts.append(state)
     mk = "".join(f"{k}: {v}\n" for k, v in (markers or {}).items())
     parts.append(f"ACTION: {action}\n{mk}{task}")
-    parts.append("Reply with ONLY this JSON:\n{" + ", ".join(f'"{k}": {v}' for k, v in spec.items()) + "}")
+    parts.append(fr["reply"] + "\n{" + ", ".join(f'"{k}": {v}' for k, v in spec.items()) + "}")
     return "\n\n".join(parts)
 
 
@@ -161,6 +205,27 @@ class GameContext:
     calls: list[dict] = field(default_factory=list)
     fallbacks: int = 0
     errors: int = 0
+    lang: str = "en"
+
+    def label(self, seat: int) -> str:
+        return player_label(seat, self.lang)
+
+    def prompt(
+        self,
+        log: list[str],
+        action: str,
+        task: str,
+        reply: dict[str, str],
+        state: str = "",
+        markers: dict[str, str] | None = None,
+    ) -> str:
+        return build_prompt(log, action, task, reply, state=state, markers=markers, lang=self.lang)
+
+    def system(self, rules: str) -> str:
+        return rules.rstrip() + "\n\n" + FRAME[self.lang]["footer"]
+
+    def log_text(self, lines: list[str]) -> str:
+        return log_text(lines, self.lang)
 
     def emit(self, event: dict):
         self.events.append(event)
@@ -243,7 +308,7 @@ class GameContext:
                 {"role": "assistant", "content": (text or "(empty)")[:2000]},
                 {
                     "role": "user",
-                    "content": f"Your reply was invalid: {err}. Reply again with ONLY the JSON object, nothing else.",
+                    "content": FRAME[self.lang]["invalid"].format(err=err),
                 },
             ]
         self.fallbacks += 1

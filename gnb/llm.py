@@ -56,10 +56,10 @@ class LLMClient:
         self, model: Model, messages: list[dict], temperature: float = 0.7, max_tokens: int = 3000, form=None
     ):
         last_err = ""
-        async with self._sem(model.id):
+        async with self._sem(model.uid):
             for attempt in range(1, self.max_retries + 1):
                 payload = {"model": model.id, "messages": messages, "max_tokens": max_tokens}
-                if model.id not in self._no_temperature:
+                if model.uid not in self._no_temperature:
                     payload["temperature"] = temperature
                 t0 = time.perf_counter()
                 try:
@@ -71,9 +71,9 @@ class LLMClient:
                     if (
                         r.status_code == 400
                         and "temperature" in r.text.lower()
-                        and model.id not in self._no_temperature
+                        and model.uid not in self._no_temperature
                     ):
-                        self._no_temperature.add(model.id)
+                        self._no_temperature.add(model.uid)
                         continue
                     if r.status_code == 429 or r.status_code >= 500:
                         last_err = f"HTTP {r.status_code}: {r.text[:200]}"
@@ -85,7 +85,7 @@ class LLMClient:
                     choice = (data.get("choices") or [{}])[0]
                     text, reasoning = _extract_text(choice.get("message") or {})
                     usage = data.get("usage") or {}
-                    u = self.usage[model.id]
+                    u = self.usage[model.uid]
                     u["calls"] += 1
                     u["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
                     u["completion_tokens"] += int(usage.get("completion_tokens") or 0)
@@ -106,7 +106,7 @@ class LLMClient:
                 except (httpx.TransportError, httpx.TimeoutException, json.JSONDecodeError) as e:
                     last_err = f"{type(e).__name__}: {e}"
                     await asyncio.sleep(min(30, 2**attempt) + random.random())
-            self.usage[model.id]["errors"] += 1
+            self.usage[model.uid]["errors"] += 1
             raise LLMError(last_err or "unknown error")
 
 
@@ -151,7 +151,7 @@ class MockLLM:
     ):
         await asyncio.sleep(0)
         prompt = messages[-1]["content"]
-        self.usage[model.id]["calls"] += 1
+        self.usage[model.uid]["calls"] += 1
         if form:
             return (
                 json.dumps(self._from_form(form)),

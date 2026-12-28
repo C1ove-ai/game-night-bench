@@ -11,14 +11,17 @@ PORT = 8799
 BASE = f"http://127.0.0.1:{PORT}"
 
 
-def answer(p):
+def answer(p, lang="en"):
     f = p.get("form")
     assert f and f.get("fields"), f"no form for action {p.get('action')}"
-    out = {"thought": "test note"}
+    out = {"thought": "测试笔记" if lang == "zh" else "test note"}
     for x in f["fields"]:
         t = x["type"]
         if t == "text":
-            out[x["key"]] = "banana" if x.get("max_words", 40) <= 2 else "I think we should be careful here."
+            if lang == "zh":
+                out[x["key"]] = "线索" if x.get("max_words", 40) <= 2 else "我觉得大家先稳一点，再观察看看。"
+            else:
+                out[x["key"]] = "banana" if x.get("max_words", 40) <= 2 else "I think we should be careful here."
         elif t == "choice":
             out[x["key"]] = random.choice(x["options"])
         elif t == "multi":
@@ -36,10 +39,36 @@ def find_key(obj, key):
     return False
 
 
-def play_one(c, game):
+def test_custom_models(c):
+    before = [m["uid"] for m in c.get(f"{BASE}/api/meta").json()["models"]]
+    r = c.post(
+        f"{BASE}/api/models",
+        json={
+            "id": "custom/test-model",
+            "name": "Custom Test",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "sk-test-dummy",
+            "icon": "bot",
+            "skip_test": True,
+        },
+    ).json()
+    assert r["ok"], r
+    uid = r["model"]["uid"]
+    assert r["model"]["custom"] is True
+    after_add = [m["uid"] for m in c.get(f"{BASE}/api/meta").json()["models"]]
+    assert uid in after_add and len(after_add) == len(before) + 1
+    d = c.post(f"{BASE}/api/models/delete", json={"uid": uid}).json()
+    assert d["ok"], d
+    after_del = [m["uid"] for m in c.get(f"{BASE}/api/meta").json()["models"]]
+    assert uid not in after_del and len(after_del) == len(before)
+    print("custom_models OK | add + meta + delete verified")
+
+
+def play_one(c, game, lang):
     meta = c.get(f"{BASE}/api/meta").json()
-    ids = [m["id"] for m in meta["models"]][:5]
-    r = c.post(f"{BASE}/api/start", json={"game": game, "opponents": ids, "name": "Tester"}).json()
+    ids = [m["uid"] for m in meta["models"]][:5]
+    name = "测试玩家" if lang == "zh" else "Tester"
+    r = c.post(f"{BASE}/api/start", json={"game": game, "lang": lang, "opponents": ids, "name": name}).json()
     assert r["ok"], r
     actions = 0
     for _ in range(20000):
@@ -58,24 +87,26 @@ def play_one(c, game):
                     assert all(int(k) == me for k in ev.get("private", {})), "other player's private board leaked"
         if st.get("pending"):
             ok = c.post(
-                f"{BASE}/api/action", json={"id": st["pending"]["id"], "payload": answer(st["pending"])}
+                f"{BASE}/api/action", json={"id": st["pending"]["id"], "payload": answer(st["pending"], lang)}
             ).json()["ok"]
             actions += ok
         if st["status"] in ("finished", "crashed"):
             break
         time.sleep(0.01)
-    assert st["status"] == "finished", (game, st["status"], st.get("error"))
+    assert st["status"] == "finished", (game, lang, st["status"], st.get("error"))
     assert st["replay_url"], "no replay"
     rp = c.get(f"{BASE}{st['replay_url']}")
-    assert rp.status_code == 200 and "Tester" in rp.text
+    assert rp.status_code == 200 and name in rp.text
     pr = st["result"]["player_results"][str(st["you"])]
     print(
-        f"{game:<12} OK | human actions={actions:>3} | winner={st['result']['winner']} | you won={pr['won']} "
+        f"{game:<12} [{lang}] OK | human actions={actions:>3} | winner={st['result']['winner']} | you won={pr['won']} "
         f"| events={len(st['events'])} | spot answers={len(st['spot'])}"
     )
 
 
 def main():
+    custom_path = ROOT / "custom_models.json"
+    had_custom = custom_path.exists()
     srv = subprocess.Popen([sys.executable, str(ROOT / "play_server.py"), "--mock", "--port", str(PORT)], cwd=ROOT)
     try:
         with httpx.Client(timeout=10) as c:
@@ -87,13 +118,19 @@ def main():
                     time.sleep(0.2)
             assert "GAME NIGHT BENCH" in c.get(BASE).text
             assert "GNB" in c.get(f"{BASE}/render.js").text
-            games = [g["key"] for g in c.get(f"{BASE}/api/meta").json()["games"]]
+            test_custom_models(c)
+            meta = c.get(f"{BASE}/api/meta").json()
+            assert "en" in meta["games"] and "zh" in meta["games"]
+            games = [g["key"] for g in meta["games"]["en"]]
             assert len(games) == 10, games
-            for game in games:
-                play_one(c, game)
+            for lang in ("en", "zh"):
+                for game in games:
+                    play_one(c, game, lang)
         print("ALL E2E TESTS PASSED")
     finally:
         srv.terminate()
+        if not had_custom and custom_path.exists():
+            custom_path.unlink()
 
 
 if __name__ == "__main__":

@@ -19,35 +19,35 @@ ROOT = Path(__file__).resolve().parent
 
 
 def schedule(models: list[Model], n_games: int, roles: list[str], rng: random.Random):
-    plays = {m.id: 0 for m in models}
-    role_counts = {m.id: {} for m in models}
+    plays = {m.uid: 0 for m in models}
+    role_counts = {m.uid: {} for m in models}
     tables = []
     for _ in range(n_games):
-        pool = sorted(models, key=lambda m: (plays[m.id], rng.random()))[: len(roles)]
+        pool = sorted(models, key=lambda m: (plays[m.uid], rng.random()))[: len(roles)]
         remaining = pool[:]
         order = roles[:]
         rng.shuffle(order)
         order.sort(key=lambda r: roles.count(r))
         assign = {}
         for r in order:
-            m = min(remaining, key=lambda m: (role_counts[m.id].get(r, 0), rng.random()))
-            assign[m.id] = r
+            m = min(remaining, key=lambda m: (role_counts[m.uid].get(r, 0), rng.random()))
+            assign[m.uid] = r
             remaining.remove(m)
-            role_counts[m.id][r] = role_counts[m.id].get(r, 0) + 1
+            role_counts[m.uid][r] = role_counts[m.uid].get(r, 0) + 1
         for m in pool:
-            plays[m.id] += 1
+            plays[m.uid] += 1
         seats = pool[:]
         rng.shuffle(seats)
-        tables.append([(m, assign[m.id]) for m in seats])
+        tables.append([(m, assign[m.uid]) for m in seats])
     return tables
 
 
-async def run_game(idx, table, game_name, llm, games_dir, seed, temperature, sem, progress):
+async def run_game(idx, table, game_name, llm, games_dir, seed, temperature, sem, progress, lang="en"):
     module = GAMES[game_name]
     async with sem:
         rng = random.Random(seed * 100_003 + idx)
-        players = [Player(seat=i + 1, model=m, role=r) for i, (m, r) in enumerate(table)]
-        ctx = GameContext(llm=llm, game_id=f"{game_name}-{idx:03d}", temperature=temperature)
+        players = [Player(seat=i + 1, model=m, role=r, lang=lang) for i, (m, r) in enumerate(table)]
+        ctx = GameContext(llm=llm, game_id=f"{game_name}-{idx:03d}", temperature=temperature, lang=lang)
         t0 = time.time()
         status = "ok"
         try:
@@ -57,6 +57,7 @@ async def run_game(idx, table, game_name, llm, games_dir, seed, temperature, sem
             result = {"winner": None, "end_reason": f"crash: {e!r}", "traceback": traceback.format_exc()}
         record = {
             "game": game_name,
+            "lang": lang,
             "game_id": ctx.game_id,
             "status": status,
             "seed": seed,
@@ -85,7 +86,7 @@ async def main_async(args):
     registry = load_models(args.config, allow_mock=args.mock)
     if args.list:
         for m in registry.values():
-            print(f"{m.name:<24} {m.id}")
+            print(f"{m.name:<24} {m.uid}")
         return
     models = resolve_models(args.models, registry)
     roles = roles_for(args.game)
@@ -95,13 +96,14 @@ async def main_async(args):
     rng = random.Random(args.seed)
     tables = schedule(models, args.games, roles, rng)
     tag = "mock" if args.mock else "live"
-    run_dir = ROOT / "runs" / f"{args.game}-{tag}-{datetime.now():%Y%m%d-%H%M%S}"
+    run_dir = ROOT / "runs" / f"{args.game}-{args.lang}-{tag}-{datetime.now():%Y%m%d-%H%M%S}"
     games_dir = run_dir / "games"
     games_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "config.json").write_text(
         json.dumps(
             {
                 "game": args.game,
+                "lang": args.lang,
                 "games": args.games,
                 "seed": args.seed,
                 "temperature": args.temperature,
@@ -121,7 +123,7 @@ async def main_async(args):
     try:
         records = await asyncio.gather(
             *(
-                run_game(i + 1, t, args.game, llm, games_dir, args.seed, args.temperature, sem, progress)
+                run_game(i + 1, t, args.game, llm, games_dir, args.seed, args.temperature, sem, progress, args.lang)
                 for i, t in enumerate(tables)
             )
         )
@@ -138,7 +140,8 @@ async def main_async(args):
 def main():
     ap = argparse.ArgumentParser(description="Game Night Bench")
     ap.add_argument("--game", choices=list(GAMES), default="undercover")
-    ap.add_argument("--models", default="", help="comma-separated names/ids/fragments, or 'all'")
+    ap.add_argument("--models", default="all", help="comma-separated names/ids/fragments, or 'all'")
+    ap.add_argument("--lang", choices=["en", "zh"], default="en", help="game language")
     ap.add_argument("--games", type=int, default=20)
     ap.add_argument("--parallel", type=int, default=4, help="games running concurrently")
     ap.add_argument("--per-model", type=int, default=3, help="max concurrent requests per model")

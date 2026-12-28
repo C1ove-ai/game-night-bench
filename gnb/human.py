@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 import re
 import time
 import uuid
 from collections import defaultdict
 
-from .common import extract_json, normalize_player
+from .common import extract_json, normalize_player, player_label, seat_of
 from .llm import LLMError
 from .models import Model
 
@@ -17,6 +16,15 @@ HUMAN_ICON = {
     "inner": '<circle cx="12" cy="7.5" r="4.5" fill="#e11d48"></circle>'
     '<path d="M3 22c0-5 4-9 9-9s9 4 9 9z" fill="#e11d48"></path>',
 }
+BOT_ICON = {
+    "viewBox": "0 0 24 24",
+    "inner": '<rect x="4" y="7" width="16" height="12" rx="3" fill="#475569"></rect>'
+    '<circle cx="9" cy="13" r="1.8" fill="#fff"></circle><circle cx="15" cy="13" r="1.8" fill="#fff"></circle>'
+    '<rect x="11" y="3" width="2" height="4" fill="#475569"></rect><circle cx="12" cy="3" r="1.6" fill="#e11d48"></circle>',
+}
+
+STOP_LINES = ("Reply with ONLY", "只回复")
+INFO_LINES = ("CURRENT STATE", "Private message", "当前状态", "私信")
 
 
 def make_human_model(name: str = "You") -> Model:
@@ -31,11 +39,11 @@ def _marker(text: str, key: str) -> list[str]:
 def parse_request(messages: list[dict]) -> dict:
     prompt = messages[1]["content"]
     lines = prompt.splitlines()
-    info = [ln.strip() for ln in lines if ln.strip().startswith(("CURRENT STATE", "Private message"))]
+    info = [ln.strip() for ln in lines if ln.strip().startswith(INFO_LINES)]
     idx = next((i for i, ln in enumerate(lines) if ln.startswith("ACTION:")), len(lines))
     task = []
     for ln in lines[idx + 1 :]:
-        if ln.startswith("Reply with ONLY"):
+        if ln.startswith(STOP_LINES):
             break
         if re.match(r"^(VALID_TARGETS|TEAM_SIZE):", ln) or not ln.strip():
             continue
@@ -43,8 +51,6 @@ def parse_request(messages: list[dict]) -> dict:
     return {
         "id": uuid.uuid4().hex,
         "action": (_marker(prompt, "ACTION") or ["discuss"])[0],
-        "targets": _marker(prompt, "VALID_TARGETS"),
-        "team_size": int((_marker(prompt, "TEAM_SIZE") or ["0"])[0]),
         "info": info,
         "instruction": " ".join(task),
         "error": messages[-1]["content"] if len(messages) > 2 else None,
@@ -98,25 +104,60 @@ class RouterLLM:
     async def chat(self, model: Model, messages, temperature: float = 0.7, max_tokens: int = 3000, form=None):
         if model.id == "human":
             return await self.bridge.request(messages, form)
-        self.in_flight[model.id] += 1
+        self.in_flight[model.uid] += 1
         try:
-            return await self.llm.chat(model, messages, temperature=temperature, max_tokens=max_tokens)
+            return await self.llm.chat(model, messages, temperature=temperature, max_tokens=max_tokens, form=form)
         finally:
-            self.in_flight[model.id] -= 1
+            self.in_flight[model.uid] -= 1
 
     async def close(self):
         await self.llm.close()
 
 
-SPOT_SYSTEM = """You just finished a game of {game_name} with 5 other players (Player 1 to Player 6).
-Secret: exactly ONE of the other players was a real HUMAN; everyone else was an AI language model.
-Read the public transcript and guess which player was the human. Consider writing style, typos, length,
-reasoning patterns, emotional tone and strategic quirks.
-You were {label} (so it was not you).
-Reply with ONLY this JSON: {{"thought": "<private reasoning, max 60 words>", "human": "Player N", "confidence": <0-100>, "tell": "<the single biggest giveaway, max 15 words>"}}"""
+SPOT = {
+    "en": {
+        "system": (
+            "You just finished a game of {game_name} with 5 other players (Player 1 to Player 6).\n"
+            "Secret: exactly ONE of the other players was a real HUMAN; everyone else was an AI language model.\n"
+            "Read the public transcript and guess which player was the human. Consider writing style, typos, length,\n"
+            "reasoning patterns, emotional tone and strategic quirks.\n"
+            "You were {label} (so it was not you).\n"
+            'Reply with ONLY this JSON: {{"thought": "<private reasoning, max 60 words>", "human": "Player N", '
+            '"confidence": <0-100>, "tell": "<the single biggest giveaway, max 15 words>"}}'
+        ),
+        "user": "PUBLIC TRANSCRIPT:\n{transcript}\n\nCandidates: {candidates}",
+        "no_answer": "(no answer)",
+        "proposes": " (proposes team {team})",
+        "says": ' — says "{say}"',
+        "votes": "Votes: ",
+        "quest": "Quest {quest}: {result} ({fails} fails)",
+        "duel": 'Prompt "{prompt}": {a} answered "{aa}"; {b} answered "{ba}"',
+        "showdown": "{a} chose {ac}, {b} chose {bc}",
+    },
+    "zh": {
+        "system": (
+            "你刚刚和另外 5 名玩家（1号到6号）玩完了一局《{game_name}》。\n"
+            "秘密：其他玩家中恰好有一位是真人，其余都是 AI 语言模型。\n"
+            "请阅读公开记录，猜出哪位玩家是真人。可以从文风、错别字、发言长短、推理方式、情绪和策略习惯等方面判断。\n"
+            "你是{label}（所以真人不是你）。\n"
+            '只回复下面这个 JSON：{{"thought": "<私密思考，不超过100字>", "human": "N号", '
+            '"confidence": <0-100>, "tell": "<最大的破绽，不超过25字>"}}。思考和破绽请用中文。'
+        ),
+        "user": "公开记录：\n{transcript}\n\n候选玩家：{candidates}",
+        "no_answer": "（未作答）",
+        "proposes": "（提议队伍：{team}）",
+        "says": "——说：“{say}”",
+        "votes": "投票：",
+        "quest": "任务{quest}：{result}（{fails}张失败牌）",
+        "duel": "题目“{prompt}”：{a} 回答“{aa}”；{b} 回答“{ba}”",
+        "showdown": "{a} 选择了 {ac}，{b} 选择了 {bc}",
+    },
+}
 
 
-def public_transcript(events: list[dict]) -> str:
+def public_transcript(events: list[dict], lang: str = "en") -> str:
+    S = SPOT[lang]
+    L = lambda s: player_label(int(s), lang)
     lines = []
     for ev in events:
         if ev.get("visible_to") is not None:
@@ -125,42 +166,50 @@ def public_transcript(events: list[dict]) -> str:
         if t == "phase":
             lines.append(f"--- {ev['text']} ---")
         elif t == "speech":
-            extra = f" (proposes team {', '.join(f'Player {s}' for s in ev['team'])})" if ev.get("team") else ""
-            lines.append(f"Player {ev['seat']}{extra}: \"{ev['text']}\"")
+            extra = S["proposes"].format(team=", ".join(L(s) for s in ev["team"])) if ev.get("team") else ""
+            lines.append(f"{L(ev['seat'])}{extra}: \"{ev['text']}\"")
         elif t == "action":
             lines.append(
-                f"Player {ev['seat']} {ev['kind']}: {ev['text']}"
-                + (f" — says \"{ev['say']}\"" if ev.get("say") else "")
+                f"{L(ev['seat'])} {ev['kind']}: {ev['text']}"
+                + (S["says"].format(say=ev["say"]) if ev.get("say") else "")
             )
         elif t == "announce":
             lines.append(ev["text"])
         elif t in ("votes", "team_vote"):
-            lines.append("Votes: " + ", ".join(f"P{v}->{x}" for v, x in ev["votes"].items()))
+            lines.append(S["votes"] + ", ".join(f"{L(v)}->{x}" for v, x in ev["votes"].items()))
         elif t == "quest":
-            lines.append(f"Quest {ev['quest']}: {'SUCCESS' if ev['success'] else 'FAIL'} ({ev['fails']} fails)")
+            lines.append(
+                S["quest"].format(quest=ev["quest"], result="SUCCESS" if ev["success"] else "FAIL", fails=ev["fails"])
+            )
         elif t == "duel":
             lines.append(
-                f"Prompt \"{ev['prompt']}\": Player {ev['a']['seat']} answered \"{ev['a']['answer']}\"; "
-                f"Player {ev['b']['seat']} answered \"{ev['b']['answer']}\""
+                S["duel"].format(
+                    prompt=ev["prompt"],
+                    a=L(ev["a"]["seat"]),
+                    aa=ev["a"]["answer"],
+                    b=L(ev["b"]["seat"]),
+                    ba=ev["b"]["answer"],
+                )
             )
         elif t == "showdown":
             lines.append(
-                f"Player {ev['a']['seat']} chose {ev['a']['choice']}, Player {ev['b']['seat']} chose {ev['b']['choice']}"
+                S["showdown"].format(
+                    a=L(ev["a"]["seat"]), ac=ev["a"]["choice"], b=L(ev["b"]["seat"]), bc=ev["b"]["choice"]
+                )
             )
-        elif t == "board" and ev.get("text") and "public" in ev.get("title", ""):
-            lines.append(ev["text"])
     return "\n".join(lines)
 
 
-async def spot_the_human(llm, players, events, game_name: str) -> list[dict]:
-    transcript = public_transcript(events)
+async def spot_the_human(llm, players, events, game_name: str, lang: str = "en") -> list[dict]:
+    S = SPOT[lang]
+    transcript = public_transcript(events, lang)
     human_seat = next(p.seat for p in players if p.model.id == "human")
 
     async def ask(p):
-        labels = [f"Player {x.seat}" for x in players if x is not p]
+        labels = [player_label(x.seat, lang) for x in players if x is not p]
         msgs = [
-            {"role": "system", "content": SPOT_SYSTEM.format(game_name=game_name, label=p.label)},
-            {"role": "user", "content": f"PUBLIC TRANSCRIPT:\n{transcript}\n\nCandidates: {', '.join(labels)}"},
+            {"role": "system", "content": S["system"].format(game_name=game_name, label=player_label(p.seat, lang))},
+            {"role": "user", "content": S["user"].format(transcript=transcript, candidates=", ".join(labels))},
         ]
         for _ in range(2):
             try:
@@ -175,7 +224,7 @@ async def spot_the_human(llm, players, events, game_name: str) -> list[dict]:
             obj = extract_json(text, ("human",)) or extract_json(reasoning, ("human",))
             guess = normalize_player(obj.get("human"), labels) if obj else None
             if guess:
-                g = int(guess.split()[-1])
+                g = seat_of(guess)
                 return {
                     "seat": p.seat,
                     "model_name": p.model.name,
@@ -193,7 +242,7 @@ async def spot_the_human(llm, players, events, game_name: str) -> list[dict]:
             "guess": None,
             "correct": False,
             "confidence": None,
-            "tell": "(no answer)",
+            "tell": S["no_answer"],
             "thought": "",
         }
 

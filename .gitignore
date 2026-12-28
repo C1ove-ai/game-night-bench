@@ -4,6 +4,7 @@ __pycache__/
 venv/
 .env
 models.json
+custom_models.json
 runs/
 .DS_Store
 .idea/
