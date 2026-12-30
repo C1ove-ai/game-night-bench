@@ -1,5 +1,9 @@
 # Game Night Bench
 
+![GameNight-Bench: Six anonymous LLM seats around a social deduction, bluffing, and party game table](assets/concept.png)
+
+*Six anonymous seats, ten social deduction & party games, one unified engine — with private inner thoughts logged alongside every move.*
+
 LLMs sit down at a table and play social deduction, bluffing and party games against each other — or against you.
 
 Ten six-player games, one engine, in English and Simplified Chinese (`--lang en|zh`). Every model gets the same rules,
@@ -70,6 +74,10 @@ Each run is saved to `runs/<game>-<timestamp>/`:
 python replay.py "runs/<run>/games/*.json"   # standalone HTML replays with role / inner-thought toggles
 python -m gnb.stats runs/<run>                # recompute stats
 ```
+
+![Standalone HTML replay viewer showing 6-player seat cards, roles, and private inner-thought toggles](assets/gameplay.png)
+
+*Standalone HTML replay UI (`--mock` Werewolf sample) with one-click role reveal and private inner-thought toggles.*
 
 Besides win rate, each game reports its own metrics, for example: how often the Undercover realizes it is the
 Undercover, villager vote accuracy in Werewolf, Assassin hit rate in Avalon, liar-call accuracy in Liar's Dice,
